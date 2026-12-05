@@ -39,6 +39,7 @@ pipx install git+https://github.com/gregheffner/llmtop
 
 ```sh
 llmtop                 # monitor everything it finds
+llmtop --mini          # one live line: GPU use, RAM, loaded model, gen tok/s, live requests
 llmtop --once          # print one snapshot and exit
 llmtop --version
 ```

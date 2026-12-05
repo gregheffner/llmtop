@@ -45,7 +45,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"
 
 console = Console()
 GB = 1024 ** 3
@@ -791,11 +791,41 @@ def key_reader(flags: dict):
             flags["sort"] = "mem" if flags["sort"] == "cpu" else "cpu"
         elif b == b"p":
             flags["paused"] = not flags["paused"]
-        elif b == b"k" and not flags["paused"]:
+        elif b == b"k" and not flags["paused"] and not flags.get("mini"):
             flags["kill"] = TOP_PROC[0]
 
 
 # ------------------------------ modes ----------------------------------------
+def mini_line(cfg, mm: Macmon, omlx_now) -> Text:
+    """The numbers worth a glance: GPU use, RAM, loaded model, gen tok/s, live requests."""
+    ratio = mm.g("gpuactiveratio", "gpuscaledratio")
+    ram = psutil.virtual_memory().percent
+    loaded = [r[1] for r in (omlx_now[2] if omlx_now else []) if r[5] == "LOADED"]
+    loaded += [r[1] for r in poll_models(cfg.ollama, cfg.lmstudio) if r[1] != "unreachable"]
+    gen = omlx_now[0] if omlx_now else None
+    states: dict = {}
+    for r in (omlx_now[3] if omlx_now else []):
+        states[r[2]] = states.get(r[2], 0) + 1
+    reqs = " ".join(f"{n} {st}" for st, n in states.items()) or "idle"
+    return Text.assemble(
+        ("GPU ", "dim"),
+        (f"{ratio * 100:.1f}%" if ratio is not None else "—",
+         "red" if ratio is not None and ratio > 0.9 else "yellow"),
+        ("  RAM ", "dim"), (f"{ram:.1f}%", "red" if ram >= 90 else "green"),
+        ("  ", ""), (", ".join(loaded) or "no model loaded", "bold" if loaded else "dim"),
+        ("  gen ", "dim"), (f"{gen:.1f} t/s" if gen is not None else "—", "green"),
+        ("  reqs ", "dim"), (reqs, "cyan" if states else "dim"))
+
+
+def mini_mode(cfg, mm, omlx):
+    flags = {"run": True, "sort": "cpu", "paused": False, "kill": None, "mini": True}
+    threading.Thread(target=key_reader, args=(flags,), daemon=True).start()
+    with Live(console=console, refresh_per_second=2) as live:
+        while flags["run"]:
+            live.update(mini_line(cfg, mm, omlx.sample() if omlx else None))
+            time.sleep(1)
+
+
 def once_mode(cfg, mm, stats, omlx, proxy_up):
     psutil.cpu_percent(None)
     list(psutil.process_iter(["cpu_percent"]))  # prime per-process CPU counters
@@ -804,6 +834,9 @@ def once_mode(cfg, mm, stats, omlx, proxy_up):
         if mm.latest:
             break
         time.sleep(0.1)
+    if cfg.mini:
+        console.print(mini_line(cfg, mm, omlx.sample() if omlx else None))
+        return
     hist = deque([sample_cpu()] * 20, maxlen=60)
     omlx_now = omlx.sample() if omlx else None
     console.print(header(cfg, proxy_up))
@@ -828,6 +861,8 @@ def main():
     ap.add_argument("--lmstudio", default="http://127.0.0.1:1234")
     ap.add_argument("--no-ollama", action="store_true")
     ap.add_argument("--no-lmstudio", action="store_true")
+    ap.add_argument("--mini", action="store_true",
+                    help="one live line: GPU use, RAM, loaded model, gen tok/s, live requests")
     ap.add_argument("--once", action="store_true", help="print one snapshot and exit (testing)")
     ap.add_argument("--version", action="version", version=f"llmtop {__version__}")
     cfg = ap.parse_args()
@@ -850,6 +885,9 @@ def main():
     try:
         if cfg.once:
             once_mode(cfg, mm, stats, omlx, cfg.proxy)
+            return
+        if cfg.mini:
+            mini_mode(cfg, mm, omlx)
             return
 
         flags = {"run": True, "sort": "cpu", "paused": False, "kill": None}
